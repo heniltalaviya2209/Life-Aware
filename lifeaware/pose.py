@@ -294,6 +294,7 @@ class PoseDetector:
                 "bbox": [float(v) for v in box],
                 "keypoints": [[round(float(v), 1) for v in row] for row in kps],
                 "person_conf": person_conf,
+                "persons": len(people),  # people found in this frame (UC1 needs "alone")
                 "movement": movement,  # body-diagonals per second; None = not known
                 **posture.features,
             }

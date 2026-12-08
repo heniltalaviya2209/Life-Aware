@@ -61,6 +61,8 @@ class _FakeListener:
 def no_real_listener(monkeypatch):
     """Replace the Vosk/sounddevice listener so tests never touch a microphone."""
     monkeypatch.setattr(fall_panel, "VoiceListener", _FakeListener)
+    # Camera + pose in a thread, so the fake pose model patched into this process is used.
+    monkeypatch.setattr(fall_panel, "USE_PROCESS", False)
 
 
 def wait_until(predicate, timeout=10.0):
@@ -228,3 +230,45 @@ def test_stop_ends_the_worker(tmp_path, monkeypatch):
     assert not worker.running
     assert worker.status == "stopped"
 
+
+def test_the_separate_process_reports_errors_back_to_the_page():
+    # A zone with only 2 points fails before any model is loaded, so this test
+    # checks the real process plumbing (spawn, queue, error message) quickly.
+    config = make_config()
+    config["zones"] = {"broken": [[0, 0], [10, 10]]}
+    worker = FallWorker(config, 0, FallCheck.from_config(config), log_path=None,
+                        use_process=True).start()
+    wait_until(lambda: not worker.running, timeout=60)
+
+    assert worker.status == "error"
+    assert "at least 3 points" in worker.error
+    assert worker.check.state == "normal"  # a broken camera side never raises an alarm
+
+
+def test_the_camera_process_does_not_rerun_the_main_script(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    # A "main script" that leaves a marker file whenever it is executed.
+    marker = tmp_path / "main_ran.txt"
+    script = tmp_path / "fake_app.py"
+    script.write_text(textwrap.dedent(f"""
+        import multiprocessing, sys
+        sys.path.insert(0, {os.getcwd()!r})
+        with open({str(marker)!r}, "a") as fh:
+            fh.write("x")
+        from lifeaware.fall_panel import _start_without_main
+        if __name__ == "__main__":
+            ctx = multiprocessing.get_context("spawn")
+            p = ctx.Process(target=print, args=("child ok",))
+            _start_without_main(p)
+            p.join(30)
+            sys.exit(p.exitcode)
+    """), encoding="utf-8")
+
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text() == "x"  # only the parent ran the script, not the child

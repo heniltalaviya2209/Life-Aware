@@ -23,3 +23,7 @@ scenarios/clips/
 *.avi
 *.wav
 *.pt
+
+# Activity-offer music: everyone uses their own royalty-free files (copyright, size)
+music/*
+!music/README.md

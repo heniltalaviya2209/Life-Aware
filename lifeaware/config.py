@@ -46,6 +46,17 @@ DEFAULTS: dict = {
         # so the assistant never transcribes the tail of its own question.
         "listen_delay_s": 0.5,
     },
+    "activity": {
+        "music_dir": "music",
+        "min_conf": 0.3,
+        "sit_s": 30.0,
+        "calm_movement": 0.15,
+        "max_gap_s": 5.0,
+        "answer_timeout_s": 15.0,
+        "cooldown_s": 600.0,
+        "play_s": 600.0,
+        "leave_s": 30.0,
+    },
     "zones": {},
 }
 
