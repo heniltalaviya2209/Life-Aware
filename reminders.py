@@ -407,25 +407,27 @@ def _convert_to_wav(data: bytes) -> Optional[bytes]:
             return fh.read()
 
 
-def speak(text: str) -> None:
-    """Announce `text` aloud through the machine's speakers (non-blocking).
+def speak(text: str, wait: bool = False) -> None:
+    """Announce `text` aloud through the machine's speakers.
 
     Uses the built-in `say` command on macOS and pyttsx3 (in a subprocess)
     elsewhere. This runs outside the Streamlit worker thread so macOS TTS works.
+
+    ``wait=True`` blocks until the speech has finished. The fall check uses this
+    for its question so it only starts listening for the answer after the
+    question has been spoken (and never transcribes its own voice).
     """
     text = (text or "").strip()
     if not text:
         return
     if sys.platform == "darwin" and shutil.which("say"):
-        subprocess.Popen(
-            ["say", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        cmd = ["say", text]
     else:
-        subprocess.Popen(
-            [sys.executable, "-c", _SYNTH_SAY_SCRIPT, text],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        cmd = [sys.executable, "-c", _SYNTH_SAY_SCRIPT, text]
+    if wait:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def text_to_audio(text: str):

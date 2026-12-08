@@ -5,9 +5,11 @@ import csv
 import time
 
 import numpy as np
+import pytest
 from conftest import write_test_video
 from test_pose import FakeModel
 
+from lifeaware import fall_panel
 from lifeaware import pose
 from lifeaware.config import DEFAULTS
 from lifeaware.fall_panel import FallWorker, _ordinal, append_event_log, events_table, state_card
@@ -36,6 +38,29 @@ def fake_lying_model(monkeypatch):
     model.people = [(LYING_BOX, 0.9, LYING_KPS)]
     monkeypatch.setattr(pose, "load_model", lambda path: model)
     return model
+
+
+class _FakeListener:
+    """A listener stub: never opens a real microphone or Vosk model (fake data only)."""
+
+    def __init__(self, *args, **kwargs):
+        self.error = None
+        self._queue = []
+
+    def start(self):
+        pass
+
+    def get_answer(self):
+        return self._queue.pop(0) if self._queue else None
+
+    def stop(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def no_real_listener(monkeypatch):
+    """Replace the Vosk/sounddevice listener so tests never touch a microphone."""
+    monkeypatch.setattr(fall_panel, "VoiceListener", _FakeListener)
 
 
 def wait_until(predicate, timeout=10.0):
@@ -78,6 +103,32 @@ def test_answer_yes_from_the_page_solves(tmp_path, monkeypatch):
 
     assert [e.new_state for e in events] == ["solved"]
     assert events[0].answered == "yes"
+
+
+def test_voice_yes_from_the_listener_solves(tmp_path, monkeypatch):
+    """A recognised "yes" from the voice listener resolves the check like the button."""
+    fake_lying_model(monkeypatch)
+    clip = write_test_video(tmp_path / "clip.avi", seconds=3, fps=30)
+    config = make_config(answer_timeout_s=30)
+
+    class YesListener(_FakeListener):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._sent = False
+
+        def get_answer(self):
+            if not self._sent:
+                self._sent = True
+                return ("answer_yes", "yes")
+            return None
+
+    monkeypatch.setattr(fall_panel, "VoiceListener", YesListener)
+    worker = FallWorker(config, str(clip), FallCheck.from_config(config), log_path=None).start()
+    wait_until(lambda: worker.check.state == "solved")
+    worker.stop()
+
+    assert [e.new_state for e in worker.check.events][-1] == "solved"
+    assert worker.check.events[-1].answered == "yes"
 
 
 def test_microphone_off_gives_unknown_instead_of_alarm(tmp_path, monkeypatch):

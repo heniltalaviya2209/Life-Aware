@@ -43,7 +43,7 @@ The dashboard is a single page with eight sections:
 | **E · Future Features** | Planned features for later versions. None of them is implemented yet. |
 | **F · Reminders** | Record a spoken reminder, which is transcribed offline, scheduled from the words, and announced aloud when due. |
 | **G · Find My Phone or Keys** | **Real detection.** The webcam feeds a pretrained YOLO model that recognises a phone, notes its zone (sofa / table / floor) and remembers the last sighting. Ask "Where is my phone?" and the answer is shown and spoken. Keys cannot be detected yet, so their answer is an honest "not sure". |
-| **H · Fall Check** | **Real pose detection.** A pretrained YOLO pose model decides standing / sitting / lying. If someone lies on the floor without moving, the system asks *"Are you okay?"*; no answer → local alarm. A broken camera or microphone gives `UNKNOWN`, never an alarm. Answers come from buttons for now. |
+| **H · Fall Check** | **Real pose detection.** A pretrained YOLO pose model decides standing / sitting / lying. If someone lies on the floor without moving, the system asks *"Are you okay?"*; no answer → local alarm. A broken camera or microphone gives `UNKNOWN`, never an alarm. The answer is heard with Vosk (offline speech recognition); the on-screen buttons remain as a fallback. |
 
 ## The four system states
 
@@ -142,7 +142,7 @@ Normal look-alike activities do **not** lead to a question: lying on the **sofa*
 
 **The page shows:** the live camera with zones and skeleton, what is seen right now (*"lying (floor)"*), frames per second and time per check; a colour-coded **state card** with the plain-language reason for the last change; the answer buttons ✅ **Yes** · ❌ **No** · 🆘 **Help** · ❔ **Not understood** · 🙋 **Acknowledge**; toggles 🔊 *Speak aloud* and 🎤 *Microphone works* (off → a missing answer gives `UNKNOWN`); and the **event history**, which is also appended to `events/fall_events.csv` (gitignored).
 
-> The answer buttons stand in for the speech recogniser until the audio part is connected. Results from them are **simulated answers** and must be reported as such.
+> The answer buttons are a fallback. When the check asks *"Are you okay?"*, the microphone is opened and the answer is transcribed offline with Vosk: *"yes"* / *"okay"* → solved, *"no"* / *"help"* → alarm, anything unclear → keeps waiting. The buttons answer the same way if the microphone is off or missing.
 
 **How it works inside.** The camera, the pose model and the fall check run in a background thread, so the dashboard stays responsive; the page only shows the latest picture, the current state and the event history.
 
@@ -154,6 +154,7 @@ Webcam ─▶ FrameSource ─▶ PoseDetector ─▶ ZoneMap ─▶ FallCheck �
 | Module (`lifeaware/`) | Job |
 |---|---|
 | `pose.py` | `PoseDetector`: pretrained `yolo11s-pose` (17 body points), checks every 3rd frame, decides `person_standing` / `person_sitting` / `person_lying` / `person_unclear` from the torso angle and knee height, and measures movement (body-lengths per second). The rules are plain geometry in `classify_posture()` and can be tested without a camera. |
+| `listener.py` | `VoiceListener`: opens the microphone (`sounddevice`) and streams it into the shared Vosk model to hear the answer; `classify_answer()` maps the words to `answer_yes` / `answer_no` / `answer_help` / `answer_unknown`. |
 | `usecases/fall_check.py` | `FallCheck`: the UC3 state machine (`normal → possible_event → checking → alarm / solved / unknown`). Pure logic, no camera or model; every change is an `Event` with a reason. |
 | `fall_panel.py` | The Streamlit section H itself (background worker + layout). Also shown standalone by `streamlit run demo_fall.py`. |
 
@@ -166,7 +167,7 @@ python tools/pose_demo.py --show                        # postures, zone and mov
 python tools/fall_demo.py --show --still 4 --timeout 8  # whole fall check; keys y/n/h/u answer, a = acknowledge
 ```
 
-**Known limits.** One fixed camera: someone lying with their head towards the camera can look upright, and the whole body must be in view (a laptop webcam on a desk only sees the upper body → `unclear`). The posture thresholds are first guesses and must be tuned on our own labelled clips. The `zones` in `config.yaml` are still placeholders until they are set for the final camera position with `tools/zone_setup.py`.
+**Known limits.** One fixed camera: someone lying with their head towards the camera can look upright, and the whole body must be in view (a laptop webcam on a desk only sees the upper body → `unclear`). The posture thresholds are first guesses and must be tuned on our own labelled clips. The `zones` in `config.yaml` are still placeholders until they are set for the final camera position with `tools/zone_setup.py`. Voice answers need a working microphone (`sounddevice`); if it is missing or fails to open, the check reports `UNKNOWN` instead of an alarm, and the on-screen buttons remain as a fallback.
 
 ---
 
@@ -186,10 +187,11 @@ Dependencies (from [`requirements.txt`](requirements.txt)):
 | `pandas` | The event history table |
 | `numpy` | Used by pandas and OpenCV |
 | `opencv-python` | Webcam preview only. The app still works without it. |
-| `vosk` | Offline speech-to-text for the reminders section. |
+| `vosk` | Offline speech-to-text for the reminders section and the fall check's voice answers. |
 | `dateparser` | Extracts the trigger time ("at 4pm", "in 30 minutes") from a reminder. |
 | `pyttsx3` | Speaks reminders aloud when they are due. |
 | `pyyaml` | Reads `config.yaml` (thresholds, model, zones). |
+| `sounddevice` | Live microphone capture for the fall check's voice answers (section H). |
 | `ultralytics` | Pretrained YOLO object detection for section G (pulls in PyTorch, CPU is enough). The model file is downloaded into `models/` on first use. |
 | `pytest` | Runs the automatic tests (development only). |
 
@@ -379,7 +381,7 @@ The real chain (section G) is configured in **`config.yaml`** instead — no cod
 The fall check (section H) is configured in `config.yaml` too:
 
 - **Pose model and rules** (`pose:`): `model` (`yolo11n-pose.pt` is faster, `yolo11m-pose.pt` more accurate), `every_n_frames`, `lying_torso_angle` (degrees from vertical that count as lying), `sit_knee_ratio`.
-- **Fall-check timers** (`fall:`): `min_lying_s`, `still_s`, `answer_timeout_s`, `cooldown_s`, `still_movement`, and `floor_zones` (which zones count as "the floor"). Set `microphone: false` when no microphone is connected — then a missing answer gives `UNKNOWN` instead of an alarm.
+- **Fall-check timers** (`fall:`): `min_lying_s`, `still_s`, `answer_timeout_s`, `cooldown_s`, `still_movement`, `floor_zones` (which zones count as "the floor"), and `listen_delay_s` (how long the microphone waits after the question before it starts listening, so the app never transcribes its own voice). Set `microphone: false` when no microphone is connected — then a missing answer gives `UNKNOWN` instead of an alarm.
 
 Streamlit reloads the app automatically when you save the file.
 
@@ -416,7 +418,7 @@ Planned for later versions. Items marked ✅ have a first working version.
 
 - ✅ **Real-time human pose detection** (section H). Standing, sitting and lying from 17 body points. Still to do: walking and bending, and tuning the thresholds on labelled clips.
 - ✅ **Fall and inactivity detection** (section H). Lying on the floor and still across several frames → question → alarm. Still to do: evaluation (correct / missed / false alarms, reaction time) on test scenarios.
-- 🔊 **Voice interaction.** The question *"Are you okay?"* is already spoken; listening for the answer with offline speech recognition is the next step (answers come from buttons for now).
+- ✅ **Voice answers in the fall check.** The question *"Are you okay?"* is spoken and the answer is heard with Vosk (offline speech recognition). The on-screen buttons remain as a fallback if the microphone is off or missing.
 - 📞 **Human assistance alerts.** Notify a caregiver or emergency contact with the scene details.
 - 🔑 **Finding keys and glasses.** The phone finder already works (section G); keys and glasses are not in the standard model's classes and need an open-vocabulary detector.
 - 🎵 **Favourite music playback.** Play the person's preferred music on request.

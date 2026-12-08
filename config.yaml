@@ -50,6 +50,7 @@ fall:
   answer_timeout_s: 15       # no answer within this time -> alarm (only if mic works)
   cooldown_s: 60             # after "yes, I'm okay": do not ask again for this long
   microphone: true           # false -> a missing answer gives "unknown", never an alarm
+  listen_delay_s: 0.5        # wait this long after asking before the mic starts listening
 
 # Zones: polygons in PIXEL coordinates of the (unmirrored) camera image.
 # PLACEHOLDERS for a 640x480 image - set them up for our fixed camera with:
