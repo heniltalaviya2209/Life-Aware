@@ -9,6 +9,7 @@ webcam (type the path into the "Camera" box). All logic lives in
 
 import streamlit as st
 
+from lifeaware.activity_panel import render_activity_offer
 from lifeaware.fall_panel import render_fall_check
 
 
@@ -16,9 +17,11 @@ def main() -> None:
     st.set_page_config(page_title="LifeAware – Fall check", page_icon="🧍", layout="wide")
     st.title("🧍 Fall Check")
     st.caption("Use case UC3 · real webcam + pretrained YOLO pose, running locally. "
-               "Answers are simulated until the microphone part is connected. "
+               "Answers by voice (offline Vosk) or the buttons. "
                "Student project, not a medical device.")
     render_fall_check(show_source_input=True)
+    st.subheader("🎵 Activity offer (UC1)")
+    render_activity_offer()
 
 
 if __name__ == "__main__":

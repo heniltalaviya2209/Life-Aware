@@ -223,6 +223,17 @@ def test_lying_person_in_the_floor_zone(fake_model):
     assert obs.zone == "floor"
 
 
+def test_observation_counts_all_people_found(fake_model):
+    small_box = [10, 10, 50, 90]
+    fake_model.people = [(small_box, 0.9, STANDING), (LYING_BOX, 0.9, LYING)]
+    [obs] = PoseDetector(every_n_frames=1).detect(FRAME, 1.0)   # reports only the largest
+    assert obs.data["persons"] == 2                               # but counts both
+
+    fake_model.people = [(small_box, 0.9, STANDING), (LYING_BOX, 0.3, LYING)]
+    [obs] = PoseDetector(every_n_frames=1, min_conf=0.4).detect(FRAME, 1.0)
+    assert obs.data["persons"] == 1                               # weak detections do not count
+
+
 def test_skipped_frames_return_none_and_do_not_call_the_model(fake_model):
     fake_model.people = [(STANDING_BOX, 0.8, STANDING)]
     detector = PoseDetector(every_n_frames=3)

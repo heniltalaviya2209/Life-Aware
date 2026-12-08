@@ -28,3 +28,7 @@ datasets/
 
 # Each computer's own settings (zones for its camera), made by tools/zone_setup.py
 config.local.yaml
+
+# Activity-offer music: everyone uses their own royalty-free files (copyright, size)
+music/*
+!music/README.md

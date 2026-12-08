@@ -4,8 +4,9 @@ One reusable section, shown in two places:
 - ``app.py`` section H (the main dashboard),
 - ``demo_fall.py`` (a standalone page, handy for testing and the mid-term demo).
 
-A background thread runs the real chain at <= 10 fps. The page shows the latest
-picture, the current UC3 state with its reason, answer buttons and the event list.
+Camera and pose model run in their own process (``lifeaware/vision_worker.py``),
+so the web page never slows the model down. The page shows the latest picture,
+the current UC3 state with its reason, answer buttons and the event list.
 
 When the check reaches "checking" it asks "Are you okay?" aloud and then listens
 for the answer with Vosk (offline speech recognition); the on-screen buttons
@@ -27,14 +28,13 @@ from typing import Callable
 
 import streamlit as st
 
-from lifeaware.camera import FrameSource
 from lifeaware.config import load_config
 from lifeaware.listener import VoiceListener
-from lifeaware.pose import PoseDetector, draw_poses
 from lifeaware.schema import Event, Observation
 from lifeaware.usecases import fall_check as fc
+from lifeaware.usecases import activity_offer as ao
+from lifeaware.usecases.activity_offer import ActivityOffer
 from lifeaware.usecases.fall_check import FallCheck
-from lifeaware.zones import ZoneMap
 
 EVENT_LOG = os.path.join("events", "fall_events.csv")
 
@@ -84,29 +84,43 @@ def append_event_log(events: list[Event], path: str = EVENT_LOG) -> None:
                              e.use_case, e.old_state, e.new_state, e.reason, e.answered or ""])
 
 
-class FallWorker:
-    """Runs camera -> pose -> FallCheck in a background thread.
+# Camera + pose run in their own process by default (see lifeaware/vision_worker.py):
+# inside one process the model shared Python's global lock (GIL) with Streamlit and
+# ran ~15x slower (tools/speed_check.py). Tests set this to False to use a thread,
+# so a fake model can be patched in.
+USE_PROCESS = True
 
-    All access to ``check`` goes through ``lock`` (the page thread presses
-    buttons while this thread feeds frames).
+
+class FallWorker:
+    """Camera + pose in a separate process; FallCheck (UC3) + ActivityOffer (UC1) here.
+
+    The vision process (``lifeaware.vision_worker.run_vision``) sends finished
+    pictures and pose results; a reader thread in this process feeds them to both
+    use cases and drives the voice listener. The fall check always has priority
+    (it ends an activity offer or stops the music). All access to ``check`` and
+    ``activity`` goes through ``lock`` (the page thread presses buttons while the
+    reader thread feeds results).
     """
 
-    def __init__(self, config: dict, source, check: FallCheck, log_path: str | None = EVENT_LOG) -> None:
+    def __init__(self, config: dict, source, check: FallCheck, log_path: str | None = EVENT_LOG,
+                 activity: ActivityOffer | None = None, use_process: bool | None = None) -> None:
         self.config = config
         self.source = source
         self.check = check
+        self.activity = activity  # UC1, optional (None = fall check only)
         self.log_path = log_path
-        self.zones = ZoneMap.from_config(config)
-        self.detector = PoseDetector.from_config(config, zone_map=self.zones)
+        self.use_process = USE_PROCESS if use_process is None else use_process
+        self.every_n_frames = max(1, int(config["pose"]["every_n_frames"]))
+        self.model_name = os.path.basename(config["pose"]["model"])
         self.lock = threading.Lock()
-        self.latest_view = None  # JPEG bytes of the picture with zones and skeleton, for the page
+        self.latest_view: bytes | None = None  # JPEG with zones and skeleton, for the page
         self.latest_pose: list[Observation] = []
         self.status = "starting"
         self.fps = 0.0
         self.check_ms = 0.0
         self.error: str | None = None
-        # Voice answer listener (Vosk + sounddevice), started only while the
-        # check is in the "checking" state and stopped as soon as it leaves.
+        # Voice answer listener (Vosk + sounddevice), started only while a use
+        # case waits for an answer and stopped as soon as it stops waiting.
         self.listener: VoiceListener | None = None
         self.listener_error: str | None = None
         self._listen_from: float | None = None  # wall time when listening may begin
@@ -114,21 +128,48 @@ class FallWorker:
         self.started_at = time.time()
         self._frame_times = deque(maxlen=20)
         self._check_times = deque(maxlen=5)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._vision = None  # Process or Thread running run_vision
+        self._stop = None
+        self._queue = None
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
 
     def start(self) -> "FallWorker":
-        self._thread.start()
+        from lifeaware.vision_worker import run_vision
+
+        self.started_at = time.time()
+        if self.use_process:
+            import multiprocessing
+
+            ctx = multiprocessing.get_context("spawn")  # same behaviour on Windows, macOS, Linux
+            self._queue, self._stop = ctx.Queue(maxsize=30), ctx.Event()
+            self._vision = ctx.Process(target=run_vision, daemon=True,
+                                       args=(self.config, self.source, self._queue, self._stop))
+            _start_without_main(self._vision)
+        else:
+            import queue
+
+            self._queue, self._stop = queue.Queue(maxsize=30), threading.Event()
+            self._vision = threading.Thread(target=run_vision, daemon=True,
+                                            args=(self.config, self.source, self._queue, self._stop))
+            self._vision.start()
+        self._reader.start()
         return self
 
     def stop(self) -> None:
-        self._stop.set()
+        if self._stop is not None:
+            self._stop.set()
+        self._reader.join(timeout=5)
+        if self._vision is not None:
+            self._vision.join(timeout=5)
+            if self.use_process and self._vision.is_alive():
+                self._vision.terminate()  # last resort; frees the webcam
         self._stop_listener()
-        self._thread.join(timeout=3)
+        if self.status not in ("lost", "ended", "error"):
+            self.status = "stopped"
 
     @property
     def running(self) -> bool:
-        return self._thread.is_alive()
+        return self._reader.is_alive()
 
     # ---------------------------------------------------------------- inputs
 
@@ -151,59 +192,113 @@ class FallWorker:
         with self.lock:
             self.check.feed(Observation(time=time.time(), source="audio", label=label, confidence=1.0))
 
+    def activity_answer(self, label: str) -> list[Event]:
+        """UC1 answer from a page button: answer_yes / answer_no."""
+        if self.activity is None:
+            return []
+        with self.lock:
+            return self._record(self.activity.answer(label, time.time()))
+
+    def stop_music(self) -> list[Event]:
+        """UC1 Stop button."""
+        if self.activity is None:
+            return []
+        with self.lock:
+            return self._record(self.activity.stop_music(time.time()))
+
+    def _update_activity(self, result, timestamp: float) -> None:
+        """Feed UC1 the same pose result; the fall check has priority (call with the lock held)."""
+        if self.activity is None:
+            return
+        if self.check.state in (fc.POSSIBLE_EVENT, fc.CHECKING, fc.ALARM):
+            self._record(self.activity.interrupt(timestamp, "the fall check has priority."))
+            self._record(self.activity.tick(timestamp))
+            return
+        self._record(self.activity.feed_pose(result, timestamp))
+
     def acknowledge(self) -> list[Event]:
         with self.lock:
             return self._record(self.check.acknowledge(time.time(), who="helper"))
 
-    # ------------------------------------------------------------------ loop
+    # ------------------------------------------------------------ reader loop
 
-    def _run(self) -> None:
+    def _read_loop(self) -> None:
+        """Take messages from the vision loop, feed both use cases, drive the listener."""
+        import queue
+
         try:
-            self.status = "loading model"
-            self.detector.load()
-            self.status = "opening camera"
-            self._loop()
-        except Exception as exc:  # show the problem on the page instead of dying silently
-            self.error = f"{type(exc).__name__}: {exc}"
-            self.status = "error"
-
-    def _loop(self) -> None:
-        camera = self.config["camera"]
-        with FrameSource(self.source, max_fps=camera["max_fps"],
-                         max_failures=camera["max_failures"], start_time=time.time()) as cam:
-            while not self._stop.is_set() and cam.status == "ok":
-                frame, timestamp = cam.read()
-                self._feed_camera_status(cam)
-                if frame is None:
+            while True:
+                try:
+                    message = self._queue.get(timeout=0.25)
+                except queue.Empty:
+                    now = time.time()
                     with self.lock:
-                        self._record(self.check.tick(timestamp))
+                        self._record(self.check.tick(now))
+                        self._update_activity(None, now)
                     self._manage_listener()
+                    if not self._vision.is_alive():
+                        if self.status not in ("lost", "ended", "stopped", "error"):
+                            self.error = self.error or "The camera/pose process stopped unexpectedly."
+                            self.status = "error"
+                        return
                     continue
-                if cam.is_file:
-                    self._stop.wait(max(0.0, timestamp - time.time()))  # play clips at real speed
-                result = self.detector.detect(frame, timestamp)
-                if result is not None:
-                    self.latest_pose = result
-                    self._check_times.append(self.detector.last_inference_s or 0.0)
-                with self.lock:
-                    self._record(self.check.feed_pose(result, timestamp))
+                if not self._handle(message):
+                    return
                 self._manage_listener()
-                self._publish(frame)
-            self._feed_camera_status(cam)
-            self.status = cam.status if cam.status != "ok" else "stopped"
+        finally:
             self._stop_listener()
 
-    def _feed_camera_status(self, cam: FrameSource) -> None:
-        for obs in cam.pop_observations():  # camera_lost -> UC3 "unknown"
+    def _handle(self, message: tuple) -> bool:
+        """Apply one message; return False when the vision loop is finished."""
+        kind = message[0]
+        if kind == "status":
+            self.status = message[1]
+        elif kind == "camera":  # camera_lost -> UC3 (and UC1) "unknown"
             with self.lock:
-                self._record(self.check.feed(obs))
+                self._record(self.check.feed(message[1]))
+                if self.activity is not None:
+                    self._record(self.activity.feed(message[1]))
+        elif kind == "tick":
+            with self.lock:
+                self._record(self.check.tick(message[1]))
+                self._update_activity(None, message[1])
+        elif kind == "frame":
+            _, timestamp, jpeg, result, inference = message
+            self._frame_times.append(time.time())
+            span = self._frame_times[-1] - self._frame_times[0]
+            with self.lock:
+                if result is not None:
+                    self.latest_pose = result
+                    self._check_times.append(inference or 0.0)
+                    self.check_ms = 1000 * sum(self._check_times) / len(self._check_times)
+                if jpeg is not None:
+                    self.latest_view = jpeg
+                self.fps = (len(self._frame_times) - 1) / span if span > 0 else 0.0
+                self.status = "ok"
+                self._record(self.check.feed_pose(result, timestamp))
+                self._update_activity(result, timestamp)
+        elif kind == "end":
+            self.status = message[1]
+            return False
+        elif kind == "error":
+            self.error = message[1]
+            self.status = "error"
+            return False
+        return True
 
     # -------------------------------------------------------------- listener
 
+    def _asking(self):
+        """The use case waiting for a spoken answer: the fall check first, then UC1."""
+        if self.check.state == fc.CHECKING:
+            return self.check
+        if self.activity is not None and self.activity.state == ao.OFFERING:
+            return self.activity
+        return None
+
     def _manage_listener(self) -> None:
-        """Start/stop the voice listener as the check enters/leaves CHECKING."""
-        state = self.check.state
-        if state == fc.CHECKING:
+        """Start/stop the voice listener while a use case waits for an answer."""
+        if self._asking() is not None:
             if not self.check.mic_ok:
                 # No microphone: don't try to listen. The answer timeout already
                 # gives UNKNOWN (never an alarm) when the mic is off.
@@ -251,7 +346,10 @@ class FallWorker:
             obs = Observation(time=time.time(), source="audio", label=label,
                               confidence=1.0, data={"text": text})
             with self.lock:
-                self._record(self.check.feed(obs))
+                # "help" always goes to the fall check (alarm in any state).
+                target = self.check if label == "answer_help" else self._asking()
+                if target is not None:
+                    self._record(target.feed(obs))
             if definite:
                 break
         if listener.error:
@@ -263,22 +361,26 @@ class FallWorker:
                 self._record(self.check.feed(Observation(
                     time=time.time(), source="audio", label="mic_lost", confidence=1.0)))
 
-    def _publish(self, frame) -> None:
-        import cv2  # lazy import
 
-        view = draw_poses(self.zones.draw(frame), self.latest_pose)
-        # Encode once here (small JPEG) instead of sending a raw picture 4x per second:
-        # much less work for the page and no broken images while it refreshes.
-        ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        self._frame_times.append(time.time())
-        span = self._frame_times[-1] - self._frame_times[0]
-        with self.lock:
-            if ok:
-                self.latest_view = jpeg.tobytes()
-            self.fps = (len(self._frame_times) - 1) / span if span > 0 else 0.0
-            if self._check_times:
-                self.check_ms = 1000 * sum(self._check_times) / len(self._check_times)
-            self.status = "ok"
+
+def _start_without_main(process) -> None:
+    """Start a "spawn" process WITHOUT it re-running the main script first.
+
+    A new process normally imports the parent's ``__main__`` first. Inside
+    Streamlit that is ``app.py``, so the camera process would run the whole
+    dashboard again in the background (hundreds of "missing ScriptRunContext"
+    warnings, slow start, reminders spoken twice). ``run_vision`` does not need
+    anything from ``__main__``, so we hide it for the moment the process starts.
+    """
+    import sys
+    import types
+
+    real_main = sys.modules["__main__"]
+    sys.modules["__main__"] = types.ModuleType("__main__")
+    try:
+        process.start()
+    finally:
+        sys.modules["__main__"] = real_main
 
 
 # ------------------------------------------------------------- worker control
@@ -297,22 +399,34 @@ def stop_fall_check() -> None:
     _active_workers().clear()
 
 
-def _new_check(config: dict, speak: bool) -> FallCheck:
-    say = None
-    if speak:
-        import reminders  # lazy: pyttsx3 helper from section F
+def _voice(speak: bool):
+    """Blocking text-to-speech, or None when "Speak aloud" is off."""
+    if not speak:
+        return None
+    import reminders  # lazy: pyttsx3 helper from section F
 
-        # Blocking: the fall check waits until its question is fully spoken
-        # before it starts listening, so it never transcribes its own voice.
-        say = lambda text: reminders.speak(text, wait=True)
-    return FallCheck.from_config(config, say=say)
+    # Blocking: a use case waits until its question is fully spoken before it
+    # starts listening, so it never transcribes its own voice.
+    return lambda text: reminders.speak(text, wait=True)
+
+
+def _new_check(config: dict, speak: bool) -> FallCheck:
+    return FallCheck.from_config(config, say=_voice(speak))
+
+
+def _new_activity(config: dict, speak: bool) -> ActivityOffer:
+    """UC1 runs on the same camera; its music comes from the music folder."""
+    from lifeaware.music import list_tracks
+
+    tracks = list_tracks(config.get("activity", {}).get("music_dir", "music"))
+    return ActivityOffer.from_config(config, tracks=tracks, say=_voice(speak))
 
 
 def _start_worker(config: dict, source, speak: bool) -> None:
     stop_fall_check()
     check = _new_check(config, speak)
     check.mic_ok = st.session_state.get("fall_mic", True)
-    worker = FallWorker(config, source, check).start()
+    worker = FallWorker(config, source, check, activity=_new_activity(config, speak)).start()
     _active_workers().append(worker)
     st.session_state.fall_worker = worker
 
@@ -389,10 +503,10 @@ def _live_view() -> None:
                     unsafe_allow_html=True)
         posture = ", ".join(f"{o.label.replace('person_', '')} ({o.zone or 'no zone'})"
                             for o in worker.latest_pose) or "nobody"
-        n = worker.detector.every_n_frames
+        n = worker.every_n_frames
         every = "every frame" if n == 1 else f"every {_ordinal(n)} frame"
         st.caption(f"Seen: {posture} · {fps:.1f} frames/s · pose check "
-                   f"{worker.check_ms:.0f} ms, {every}")
+                   f"{worker.check_ms:.0f} ms, {every} · {worker.model_name}")
 
 
 def _ordinal(n: int) -> str:

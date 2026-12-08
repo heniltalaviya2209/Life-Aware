@@ -20,6 +20,7 @@ The long-term idea is a small home-assistant robot that watches over people at h
 - [Reminders (section F)](#reminders-section-f)
 - [Find my phone or keys (section G)](#find-my-phone-or-keys-section-g)
 - [Fall check (section H)](#fall-check-section-h)
+- [Activity offer (section I)](#activity-offer-section-i)
 - [Getting started](#getting-started)
 - [Using the app](#using-the-app)
 - [Project structure](#project-structure)
@@ -32,7 +33,7 @@ The long-term idea is a small home-assistant robot that watches over people at h
 
 ## What the app shows
 
-The dashboard is a single page with eight sections:
+The dashboard is a single page with nine sections:
 
 | Section | What it does |
 |---|---|
@@ -44,6 +45,7 @@ The dashboard is a single page with eight sections:
 | **F · Reminders** | Record a spoken reminder, which is transcribed offline, scheduled from the words, and announced aloud when due. |
 | **G · Find My Phone or Keys** | **Real detection.** The webcam feeds a pretrained YOLO model that recognises a phone, notes its zone (sofa / table / floor) and remembers the last sighting. Ask "Where is my phone?" and the answer is shown and spoken. Keys cannot be detected yet, so their answer is an honest "not sure". |
 | **H · Fall Check** | **Real pose detection.** A pretrained YOLO pose model decides standing / sitting / lying. If someone lies on the floor without moving, the system asks *"Are you okay?"*; no answer → local alarm. A broken camera or microphone gives `UNKNOWN`, never an alarm. The answer is heard with Vosk (offline speech recognition); the on-screen buttons remain as a fallback. |
+| **I · Activity Offer** | Uses the camera of section H. If one person sits alone and calm for a while, the system asks *"Would you like to listen to some music?"*. Only a "yes" (spoken or a button) plays music from the `music/` folder; "no" or no answer leaves the person in peace. |
 
 ## The four system states
 
@@ -191,7 +193,7 @@ Normal look-alike activities do **not** lead to a question: lying on the **sofa*
 
 > The answer buttons are a fallback. When the check asks *"Are you okay?"*, the microphone is opened and the answer is transcribed offline with Vosk: *"yes"* / *"okay"* → solved, *"no"* / *"help"* → alarm, anything unclear → keeps waiting. The buttons answer the same way if the microphone is off or missing.
 
-**How it works inside.** The camera, the pose model and the fall check run in a background thread, so the dashboard stays responsive; the page only shows the latest picture, the current state and the event history.
+**How it works inside.** The camera and the pose model run in their own process (`lifeaware/vision_worker.py`), so the web page can never slow the model down; the fall check (and the activity offer of section I) run in the dashboard and receive every finished picture and posture. The page only shows the latest picture, the current state and the event history.
 
 ```
 Webcam ─▶ FrameSource ─▶ PoseDetector ─▶ ZoneMap ─▶ FallCheck ─▶ state card, voice, event log
@@ -205,7 +207,7 @@ Webcam ─▶ FrameSource ─▶ PoseDetector ─▶ ZoneMap ─▶ FallCheck �
 | `usecases/fall_check.py` | `FallCheck`: the UC3 state machine (`normal → possible_event → checking → alarm / solved / unknown`). Pure logic, no camera or model; every change is an `Event` with a reason. |
 | `fall_panel.py` | The Streamlit section H itself (background worker + layout). Also shown standalone by `streamlit run demo_fall.py`. |
 
-**Speed on our laptop (CPU only):** about 1–4 frames per second on screen, ~0.4–2 s per pose check (only every 3rd frame is checked). The first start takes a few seconds while the pose model loads, and on some Windows laptops the webcam needs up to ~30 s to open. The fall check works well at this speed, because its timers are several seconds long.
+**Speed on our laptop (CPU only):** about 7–8 frames per second on screen in the dashboard (only every 3rd frame is pose-checked). The first start takes a few seconds while the pose model loads, and on some Windows laptops the webcam needs up to ~30 s to open. The fall check works well at this speed, because its timers are several seconds long.
 
 **Try it in a terminal window:**
 
@@ -215,6 +217,32 @@ python tools/fall_demo.py --show --still 4 --timeout 8  # whole fall check; keys
 ```
 
 **Known limits.** One fixed camera: someone lying with their head towards the camera can look upright, and the whole body must be in view (a laptop webcam on a desk only sees the upper body → `unclear`). The posture thresholds are first guesses and must be tuned on our own labelled clips. The `zones` in `config.yaml` are still placeholders until they are set for the final camera position with `tools/zone_setup.py`. Voice answers need a working microphone (`sounddevice`); if it is missing or fails to open, the check reports `UNKNOWN` instead of an alarm, and the on-screen buttons remain as a fallback.
+
+---
+
+## Activity offer (section I)
+
+Use case **UC1** ("ready for entertainment"). It has no camera of its own: it runs on the camera and pose results of section H, so first press **▶ Start fall check** there. Then sit down alone and stay calm.
+
+| Situation | State | What the system does |
+|---|---|---|
+| Nobody sitting, or several people | `NORMAL` | Watches. |
+| One person sits alone | `CALM` | Counts how long they sit calmly (the card shows "calm for 20 s of 30 s"). Moving a lot starts the count again. |
+| Sitting calmly for ≥ 30 s | `OFFERING` | Asks *"Would you like to listen to some music? Please say yes or no."* (spoken) and listens. |
+| Answer **yes** | `PLAYING` | Plays the next file from `music/` in the browser; **⏹ Stop music** ends it. |
+| Answer **no**, no answer in 15 s, or an answer it cannot understand | `COOLDOWN` | No music. Does not offer again for 10 min. |
+| Music on and nobody seen for 30 s, or 10 min of music | `COOLDOWN` | Stops the music. |
+| No music files, or the camera is lost while waiting | `UNKNOWN` | Offers nothing. |
+
+**The fall check always has priority.** If someone lies on the floor, the offer is cancelled or the music stops, so the system can ask *"Are you okay?"* and hear the answer. A spoken "help" always goes to the fall check, even while the music question is waiting.
+
+**Music files.** Put your own royalty-free `.mp3`, `.wav`, `.ogg` or `.m4a` files into the `music/` folder. They are **not committed to Git** (copyright and size); only `music/README.md` is. Files play in name order, one per "yes". Without files, section I shows a hint and never asks.
+
+**Settings** (`config.yaml` → `activity:`): `sit_s` (calm time before the offer), `calm_movement`, `answer_timeout_s`, `cooldown_s`, `play_s`, `leave_s`, `max_gap_s`, `music_dir`. The default is 30 s; for a quick demo, set `sit_s: 15`.
+
+**How it works inside.** `lifeaware/usecases/activity_offer.py` holds the state machine `ActivityOffer` (pure logic, tested with fake data like the fall check). The pose detector now also reports how many people it found (`persons`), so the offer is made only to a person who is alone. `lifeaware/activity_panel.py` draws section I; `lifeaware/music.py` finds the music files. Every state change is an `Event` with use case `UC1`, shown in section I and saved to `events/fall_events.csv`.
+
+**Known limits.** "Calm" means little movement of the whole body; reading, knitting or eating while sitting still can look the same, and the offer comes anyway (once, then a 10-minute pause). The music plays in the browser, so the dashboard tab must be open, and the browser may block sound until the page has been clicked once (pressing Start in section H counts).
 
 ---
 
@@ -355,6 +383,7 @@ Put the camera a few metres away so it sees the whole body.
 5. In section F, click **Record a reminder** and speak a phrase with a time. It appears in the reminders table, and when the time arrives the app announces it aloud and marks it completed.
 6. In section G, click **Start finder** (first start takes a few seconds), hold your phone up to the camera until a red box appears, hide it, then click **📱 Where is my phone?**. Only one section can use the webcam: starting G stops the preview in C, and vice versa.
 7. In section H, click **▶ Start fall check**, step back so the whole body is visible, lie down on the floor and keep still. Watch the card go `POSSIBLE EVENT` → `CHECKING`; then press **✅ Yes**, or wait for `ALARM` and press **🙋 Acknowledge**. Starting H stops C and G (and starting C or G stops H).
+8. With section H running and music files in `music/`, sit down alone and stay calm. Section I goes `CALM` → `OFFERING` and asks about music; say "yes" or press **🎵 Yes, play music**, and **⏹ Stop music** to end it.
 
 The history lives in memory only. It is lost when you refresh the page or restart the app. Reminders, however, are written to `reminders.json` and persist across restarts.
 
@@ -367,12 +396,14 @@ SCENE-DETECT/
 ├── app.py               # The Streamlit dashboard (config, styles, UI, camera preview)
 ├── reminders.py         # Reminder logic: transcription, parsing, storage, speech
 ├── demo_items.py        # Section G as a standalone page (streamlit run demo_items.py)
-├── demo_fall.py         # Section H as a standalone page (streamlit run demo_fall.py)
+├── demo_fall.py         # Sections H + I as a standalone page (streamlit run demo_fall.py)
 ├── config.yaml          # Thresholds, model name and room zones for the real chain
 ├── lifeaware/           # The real (non-simulated) chain — see sections G and H above
 │   ├── schema.py  config.py  camera.py  objects.py  zones.py  memory.py  item_finder.py
-│   ├── pose.py  fall_panel.py   # pose detection + section H
+│   ├── pose.py  vision_worker.py  fall_panel.py  listener.py   # pose, camera process, section H, voice
+│   ├── activity_panel.py  music.py           # section I, music files
 │   └── usecases/
+│       ├── activity_offer.py      # UC1: activity offer state machine
 │       ├── lost_items.py          # UC2: find lost items
 │       └── fall_check.py          # UC3: fall check state machine
 ├── tools/
@@ -387,7 +418,8 @@ SCENE-DETECT/
 ├── requirements.txt     # Python dependencies
 ├── models/              # Vosk speech model + YOLO weights (downloaded, gitignored)
 ├── reminders.json       # Saved reminders (gitignored)
-├── events/              # fall_events.csv: UC3 event log (gitignored)
+├── events/              # fall_events.csv: UC3 + UC1 event log (gitignored)
+├── music/               # Your own music for section I (gitignored, except README.md)
 ├── docs/                # Project documentation
 │   ├── SCENE-DETECT_Project_Definition.pdf     # Project definition
 │   ├── SCENE-DETECT_Project_Definition.docx    # Same, editable Word version
@@ -405,7 +437,7 @@ SCENE-DETECT/
 | **Styles** | Custom CSS for the cards, chips and result panel, with a consistent grey / green / amber / red colour scheme. |
 | **Session state** | Keeps the history, the last result, the camera status and the reminders between Streamlit reruns. |
 | **Camera helpers** | Opens the webcam (with a Windows `CAP_DSHOW` fallback) and renders **one frame per rerun**, so the Stop button always stays responsive. If it can't open the camera, it shows a friendly error message instead of crashing. |
-| **Page** | Renders sections A to F, section G (one call: `render_item_finder()` from `lifeaware/item_finder.py`), section H (one call: `render_fall_check()` from `lifeaware/fall_panel.py`) and the footer. |
+| **Page** | Renders sections A to F, section G (one call: `render_item_finder()` from `lifeaware/item_finder.py`), section H (one call: `render_fall_check()` from `lifeaware/fall_panel.py`), section I (one call: `render_activity_offer()` from `lifeaware/activity_panel.py`) and the footer. |
 
 OpenCV is imported **lazily**, only when the camera is started. If it isn't installed, everything except the camera preview still works.
 
@@ -483,7 +515,7 @@ Planned for later versions. Items marked ✅ have a first working version.
 - ✅ **Voice answers in the fall check.** The question *"Are you okay?"* is spoken and the answer is heard with Vosk (offline speech recognition). The on-screen buttons remain as a fallback if the microphone is off or missing.
 - 📞 **Human assistance alerts.** Notify a caregiver or emergency contact with the scene details.
 - 🔑 **Finding keys and glasses.** The phone finder already works (section G); keys and glasses are not in the standard model's classes and need an open-vocabulary detector.
-- 🎵 **Favourite music playback.** Play the person's preferred music on request.
+- ✅ **Activity offer with music** (section I). Sitting alone and calm → "Would you like to listen to some music?" → plays only after "yes". Still to do: offer a game as well, and evaluate how often the offer comes at a bad moment.
 - 💬 **Emotion-aware conversation** *(optional)*. Adapt the assistant's tone to the person's mood, but only if this proves reliable.
 
 The target platform is a small home robot that streams camera data to a laptop, where the heavy processing runs.

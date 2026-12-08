@@ -52,6 +52,19 @@ fall:
   microphone: true           # false -> a missing answer gives "unknown", never an alarm
   listen_delay_s: 0.5        # wait this long after asking before the mic starts listening
 
+activity:
+  # UC1 activity offer (see lifeaware/usecases/activity_offer.py). Times in seconds.
+  # Runs on the same camera as the fall check (section H); shown in section I.
+  music_dir: music           # put your own .mp3 / .wav files here (not committed to Git)
+  min_conf: 0.3              # ignore pose observations below this
+  sit_s: 30                  # one person sitting alone and calm this long -> offer music
+  calm_movement: 0.15        # movement (body-diagonals per second) at or below this = calm
+  max_gap_s: 5               # person not seen this long -> they left, no offer
+  answer_timeout_s: 15       # no clear yes / no within this time -> no music
+  cooldown_s: 600            # after an offer or music: do not offer again for this long
+  play_s: 600                # stop the music after this long
+  leave_s: 30                # nobody seen this long while music plays -> stop it
+
 # Zones: polygons as FRACTIONS of the (unmirrored) camera picture (0-1):
 # x 0 = left edge, 1 = right edge; y 0 = top, 1 = bottom. They work at any
 # camera resolution (640x480, 1280x720, 1920x1080, ...).

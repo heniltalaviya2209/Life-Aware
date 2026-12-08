@@ -24,6 +24,7 @@ import streamlit as st
 
 import reminders
 from lifeaware.camera import open_webcam
+from lifeaware.activity_panel import render_activity_offer
 from lifeaware.fall_panel import render_fall_check, stop_fall_check
 from lifeaware.item_finder import render_item_finder, stop_item_finder
 
@@ -811,6 +812,19 @@ st.caption(
 render_fall_check(on_start=_free_webcam_for_fall_check)
 
 # ---------------------------------------------------------------------------
+# I. Activity offer (UC1) — runs on the camera of section H, see lifeaware/activity_panel.py
+# ---------------------------------------------------------------------------
+
+st.subheader("I · Activity Offer")
+st.caption(
+    "Uses the camera and pose model of section H. If one person sits alone and calm for a "
+    "while, the system asks “Would you like to listen to some music?”. Only a “yes” (spoken "
+    "or a button) plays music from the `music/` folder; “no” or no answer leaves the person "
+    "in peace. The fall check always has priority."
+)
+render_activity_offer()
+
+# ---------------------------------------------------------------------------
 # Footer
 # ---------------------------------------------------------------------------
 
@@ -818,7 +832,7 @@ st.markdown("---")
 st.caption(
     "SCENE-DETECT prototype · Sections A–B are simulated · Section G uses a real "
     "pretrained object detector (phone only) · Section H uses a real pretrained pose "
-    "model for the fall check (answers simulated) · No emotion recognition · "
+    "model for the fall check and the activity offer (section I) · No emotion recognition · "
     "Not a medical device and not a medical diagnosis."
 )
 
