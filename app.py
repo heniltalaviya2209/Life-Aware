@@ -804,9 +804,9 @@ st.subheader("H · Fall Check")
 st.caption(
     "**Real AI, running locally:** a pretrained YOLO pose model finds the person's body "
     "points and decides standing / sitting / lying. If someone lies on the floor without "
-    "moving, the system asks “Are you okay?”. No answer → local alarm; a broken camera or "
-    "microphone → UNKNOWN, never an alarm. Answers come from the buttons for now "
-    "(simulated speech)."
+    "moving, the system asks “Are you okay?” and listens for the answer (offline Vosk). "
+    "No answer → local alarm; a broken camera or microphone → UNKNOWN, never an alarm. "
+    "The on-screen buttons remain as a fallback."
 )
 render_fall_check(on_start=_free_webcam_for_fall_check)
 

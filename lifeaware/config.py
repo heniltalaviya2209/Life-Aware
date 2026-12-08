@@ -42,6 +42,9 @@ DEFAULTS: dict = {
         "answer_timeout_s": 15.0,
         "cooldown_s": 60.0,
         "microphone": True,
+        # Seconds after "Are you okay?" before the microphone starts listening,
+        # so the assistant never transcribes the tail of its own question.
+        "listen_delay_s": 0.5,
     },
     "zones": {},
 }

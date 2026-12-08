@@ -7,9 +7,10 @@ One reusable section, shown in two places:
 A background thread runs the real chain at <= 10 fps. The page shows the latest
 picture, the current UC3 state with its reason, answer buttons and the event list.
 
-The answer buttons stand in for the speech recogniser until the audio part is
-connected. Results from them must be reported as "simulated answers".
-Every state change is appended to ``events/fall_events.csv`` (gitignored).
+When the check reaches "checking" it asks "Are you okay?" aloud and then listens
+for the answer with Vosk (offline speech recognition); the on-screen buttons
+remain as a fallback. Every state change is appended to
+``events/fall_events.csv`` (gitignored).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import streamlit as st
 
 from lifeaware.camera import FrameSource
 from lifeaware.config import load_config
+from lifeaware.listener import VoiceListener
 from lifeaware.pose import PoseDetector, draw_poses
 from lifeaware.schema import Event, Observation
 from lifeaware.usecases import fall_check as fc
@@ -103,6 +105,12 @@ class FallWorker:
         self.fps = 0.0
         self.check_ms = 0.0
         self.error: str | None = None
+        # Voice answer listener (Vosk + sounddevice), started only while the
+        # check is in the "checking" state and stopped as soon as it leaves.
+        self.listener: VoiceListener | None = None
+        self.listener_error: str | None = None
+        self._listen_from: float | None = None  # wall time when listening may begin
+        self.listen_delay_s = float(config["fall"].get("listen_delay_s", 0.5))
         self.started_at = time.time()
         self._frame_times = deque(maxlen=20)
         self._check_times = deque(maxlen=5)
@@ -115,6 +123,7 @@ class FallWorker:
 
     def stop(self) -> None:
         self._stop.set()
+        self._stop_listener()
         self._thread.join(timeout=3)
 
     @property
@@ -132,7 +141,7 @@ class FallWorker:
         return events
 
     def answer(self, label: str) -> list[Event]:
-        """An answer from the page (simulated speech): answer_yes/no/help/unknown."""
+        """An answer from a page button: answer_yes/no/help/unknown."""
         obs = Observation(time=time.time(), source="audio", label=label, confidence=1.0)
         with self.lock:
             return self._record(self.check.feed(obs))
@@ -168,6 +177,7 @@ class FallWorker:
                 if frame is None:
                     with self.lock:
                         self._record(self.check.tick(timestamp))
+                    self._manage_listener()
                     continue
                 if cam.is_file:
                     self._stop.wait(max(0.0, timestamp - time.time()))  # play clips at real speed
@@ -177,14 +187,81 @@ class FallWorker:
                     self._check_times.append(self.detector.last_inference_s or 0.0)
                 with self.lock:
                     self._record(self.check.feed_pose(result, timestamp))
+                self._manage_listener()
                 self._publish(frame)
             self._feed_camera_status(cam)
             self.status = cam.status if cam.status != "ok" else "stopped"
+            self._stop_listener()
 
     def _feed_camera_status(self, cam: FrameSource) -> None:
         for obs in cam.pop_observations():  # camera_lost -> UC3 "unknown"
             with self.lock:
                 self._record(self.check.feed(obs))
+
+    # -------------------------------------------------------------- listener
+
+    def _manage_listener(self) -> None:
+        """Start/stop the voice listener as the check enters/leaves CHECKING."""
+        state = self.check.state
+        if state == fc.CHECKING:
+            if not self.check.mic_ok:
+                # No microphone: don't try to listen. The answer timeout already
+                # gives UNKNOWN (never an alarm) when the mic is off.
+                self._stop_listener()
+                self._listen_from = None
+                return
+            if self.listener is None and self.listener_error is None:
+                now = time.time()
+                if self._listen_from is None:
+                    self._listen_from = now + self.listen_delay_s
+                elif now >= self._listen_from:
+                    self._start_listener()
+            if self.listener is not None:
+                self._drain_listener()
+        else:
+            self._stop_listener()
+            self._listen_from = None
+
+    def _start_listener(self) -> None:
+        self.listener = VoiceListener(sample_rate=16000)
+        self.listener.start()
+
+    def _stop_listener(self) -> None:
+        listener, self.listener = self.listener, None
+        if listener is not None:
+            listener.stop()
+
+    def _drain_listener(self) -> None:
+        """Feed recognised answers (and mic failures) into the state machine."""
+        listener = self.listener
+        if listener is None:
+            return
+        while True:
+            answer = listener.get_answer()
+            if answer is None:
+                break
+            label, text = answer
+            # A definite answer leaves CHECKING and may make the system speak
+            # (the alarm announcement). Close the microphone first so it never
+            # transcribes that follow-up speech, and stop draining any further
+            # (now stale) utterances from this listener.
+            definite = label in ("answer_yes", "answer_no", "answer_help")
+            if definite:
+                self._stop_listener()
+            obs = Observation(time=time.time(), source="audio", label=label,
+                              confidence=1.0, data={"text": text})
+            with self.lock:
+                self._record(self.check.feed(obs))
+            if definite:
+                break
+        if listener.error:
+            # A missing Vosk model or a microphone that cannot be opened -> mic_lost,
+            # which makes a later timeout UNKNOWN instead of an alarm.
+            self._stop_listener()
+            self.listener_error = listener.error
+            with self.lock:
+                self._record(self.check.feed(Observation(
+                    time=time.time(), source="audio", label="mic_lost", confidence=1.0)))
 
     def _publish(self, frame) -> None:
         import cv2  # lazy import
@@ -225,7 +302,9 @@ def _new_check(config: dict, speak: bool) -> FallCheck:
     if speak:
         import reminders  # lazy: pyttsx3 helper from section F
 
-        say = reminders.speak
+        # Blocking: the fall check waits until its question is fully spoken
+        # before it starts listening, so it never transcribes its own voice.
+        say = lambda text: reminders.speak(text, wait=True)
     return FallCheck.from_config(config, say=say)
 
 
@@ -364,7 +443,7 @@ def _state_panel() -> None:
         state, events, mic_ok = worker.check.state, list(worker.check.events), worker.check.mic_ok
     st.markdown(state_card(state, events[-1] if events else None, mic_ok), unsafe_allow_html=True)
 
-    st.markdown("**Answer** · simulated speech until the microphone part is connected")
+    st.markdown("**Answer** · say “yes”, “no” or “help”, or use the buttons below")
     yes, no, help_, unclear = st.columns(4)
     asking = state == fc.CHECKING
     if yes.button("✅ Yes, I'm okay", key="fall_yes", disabled=not asking, width="stretch"):

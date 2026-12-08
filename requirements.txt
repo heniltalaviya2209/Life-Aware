@@ -24,6 +24,9 @@ pyttsx3>=2.90
 # --- LifeAware pipeline (lifeaware/ package) ---
 # Reads config.yaml.
 pyyaml>=6.0
+# Live microphone capture (PortAudio) for the fall check's voice answers (section H).
+# Vosk itself does not open the microphone; this feeds it 16 kHz mono PCM.
+sounddevice>=0.4,<1.0
 # Pretrained YOLO object detection (no training). Pulls in torch; for a
 # smaller CPU-only install run first:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
