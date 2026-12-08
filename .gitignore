@@ -19,7 +19,12 @@ Thumbs.db
 # LifeAware runtime output and media (large / personal data)
 events/
 scenarios/clips/
+scenarios/keys_test/
+datasets/
 *.mp4
 *.avi
 *.wav
 *.pt
+
+# Each computer's own settings (zones for its camera), made by tools/zone_setup.py
+config.local.yaml

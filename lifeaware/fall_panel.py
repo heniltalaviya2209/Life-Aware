@@ -96,7 +96,7 @@ class FallWorker:
         self.source = source
         self.check = check
         self.log_path = log_path
-        self.zones = ZoneMap(config["zones"])
+        self.zones = ZoneMap.from_config(config)
         self.detector = PoseDetector.from_config(config, zone_map=self.zones)
         self.lock = threading.Lock()
         self.latest_view = None  # JPEG bytes of the picture with zones and skeleton, for the page

@@ -103,10 +103,16 @@ class ObjectDetector:
             classes=self._class_ids, verbose=False,
         )
         self.last_inference_s = time.perf_counter() - start
-        return self._to_observations(results[0], timestamp)
+        frame_size = (frame.shape[1], frame.shape[0])  # (width, height) for the zone lookup
+        return self._to_observations(results[0], timestamp, frame_size)
 
-    def _to_observations(self, result, timestamp: float) -> list[Observation]:
-        """Convert one YOLO result into Observations (zone = zone of the box centre)."""
+    def _to_observations(self, result, timestamp: float,
+                         frame_size: tuple[int, int] | None = None) -> list[Observation]:
+        """Convert one YOLO result into Observations (zone = zone of the box centre).
+
+        ``frame_size`` = (width, height) of the analysed picture, so zones work at
+        any camera resolution. None = old behaviour (pixels of the zones' reference size).
+        """
         boxes = result.boxes
         observations = []
         for xyxy, conf, cls_id in zip(boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist()):
@@ -122,7 +128,7 @@ class ObjectDetector:
                     source="objects",
                     label=label,
                     confidence=float(conf),
-                    zone=self.zone_map.zone_of(*centre),
+                    zone=self.zone_map.zone_of(*centre, frame_size=frame_size),
                     data={"bbox": [x1, y1, x2, y2], "class_name": class_name},
                 )
             )

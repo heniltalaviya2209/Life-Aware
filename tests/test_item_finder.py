@@ -18,6 +18,7 @@ from lifeaware.schema import Observation
 def make_config():
     config = copy.deepcopy(DEFAULTS)
     config["zones"] = {"table": [[0, 0], [64, 0], [64, 48], [0, 48]]}
+    config["zones_reference_size"] = [64, 48]  # pixel zones made for the 64x48 test clip
     return config
 
 

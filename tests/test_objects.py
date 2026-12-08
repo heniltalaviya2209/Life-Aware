@@ -65,6 +65,20 @@ def test_phone_becomes_an_observation_with_zone(fake_model):
     assert obs.data["bbox"] == [100, 200, 140, 260]
 
 
+def test_phone_on_a_hd_frame_gets_the_right_fraction_zone(fake_model):
+    hd_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    zones = ZoneMap({"sofa": [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
+                     "table": [[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]]})
+    # Centre (900, 500): right half of a 1280x720 picture -> table.
+    # (Read as 640x480 pixels it would be outside the picture -> no zone.)
+    fake_model.detections = [([880, 480, 920, 520], 0.8, 67)]
+    detector = ObjectDetector(every_n_frames=1, zone_map=zones)
+
+    [obs] = detector.detect(hd_frame, 1.0)
+
+    assert obs.zone == "table"
+
+
 def test_phone_outside_zones_has_no_zone(fake_model):
     fake_model.detections = [([500, 200, 540, 260], 0.9, 67)]
     detector = ObjectDetector(every_n_frames=1, zone_map=ZONES)

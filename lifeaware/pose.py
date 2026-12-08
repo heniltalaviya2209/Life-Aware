@@ -303,7 +303,7 @@ class PoseDetector:
                     source=SOURCE,
                     label=posture.label,
                     confidence=float(posture.confidence * person_conf),
-                    zone=self.zone_map.zone_of(*centre),
+                    zone=self.zone_map.zone_of(*centre, frame_size=frame_size),
                     data=data,
                 )
             )

@@ -65,14 +65,34 @@ def _merge(defaults: dict, overrides: dict) -> dict:
     return result
 
 
-def load_config(path: str | os.PathLike = DEFAULT_CONFIG_PATH) -> dict:
-    """Read the YAML config at ``path`` and merge it over ``DEFAULTS``."""
+def _read_yaml(path: str | os.PathLike) -> dict:
+    """Return the YAML mapping in ``path``, or {} if the file does not exist."""
     import yaml  # lazy import (PyYAML)
 
     if not os.path.exists(path):
-        return copy.deepcopy(DEFAULTS)
+        return {}
     with open(path, encoding="utf-8") as fh:
         loaded = yaml.safe_load(fh) or {}
     if not isinstance(loaded, dict):
         raise ValueError(f"{path} must contain a YAML mapping at the top level")
-    return _merge(DEFAULTS, loaded)
+    return loaded
+
+
+def local_config_path(path: str | os.PathLike = DEFAULT_CONFIG_PATH) -> str:
+    """Path of this computer's own settings: ``config.local.yaml`` next to ``path``.
+
+    The environment variable ``LIFEAWARE_LOCAL_CONFIG`` overrides it.
+    """
+    return os.environ.get("LIFEAWARE_LOCAL_CONFIG") or os.path.join(
+        os.path.dirname(os.fspath(path)), "config.local.yaml"
+    )
+
+
+def load_config(path: str | os.PathLike = DEFAULT_CONFIG_PATH) -> dict:
+    """Read the YAML config at ``path`` and merge it over ``DEFAULTS``.
+
+    If ``config.local.yaml`` (gitignored, one per computer) exists next to it, it
+    is merged on top - e.g. its ``zones`` replace the shared zones as a whole.
+    """
+    config = _merge(DEFAULTS, _read_yaml(path))
+    return _merge(config, _read_yaml(local_config_path(path)))

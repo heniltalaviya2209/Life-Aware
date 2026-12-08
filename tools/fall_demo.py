@@ -83,7 +83,7 @@ def main() -> None:
         config["fall"]["answer_timeout_s"] = args.timeout
     source = args.source if args.source is not None else str(config["camera"]["source"])
     source = int(source) if source.isdigit() else source
-    zones = ZoneMap(config["zones"])
+    zones = ZoneMap.from_config(config)
     detector = PoseDetector.from_config(config, zone_map=zones)
     check = FallCheck.from_config(config, say=lambda text: print(f'  ROBOT SAYS: "{text}"'))
     if not args.show:
