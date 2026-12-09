@@ -46,7 +46,7 @@ def main() -> None:
     config = load_config(args.config)
     source = args.source if args.source is not None else str(config["camera"]["source"])
     source = int(source) if source.isdigit() else source
-    zones = ZoneMap(config["zones"])
+    zones = ZoneMap.from_config(config)
     detector = ObjectDetector.from_config(config, zone_map=zones)
     memory = ItemMemory.from_config(config)
 

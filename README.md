@@ -117,12 +117,59 @@ Webcam ─▶ FrameSource ─▶ ObjectDetector ─▶ ZoneMap ─▶ ItemMemory
 | `config.py` + `config.yaml` | All thresholds, the model name and the zones in one place, with safe defaults. |
 | `camera.py` | `FrameSource`: webcam or video file, fps cap, timestamps, status `ok` / `lost` / `ended`. The camera preview in section C reuses its `open_webcam()`. |
 | `objects.py` | `ObjectDetector`: loads YOLO **once** (with a warm-up), checks every n-th frame, turns boxes into observations. |
-| `zones.py` | `ZoneMap`: pixel position → zone name. |
+| `zones.py` | `ZoneMap`: position in the picture → zone name (zones are fractions, so any resolution works). |
 | `memory.py` | `ItemMemory`: last sighting per item, ignores weak detections, builds the answer sentence. |
 | `usecases/lost_items.py` | Use case UC2: question → answer → `Event` → voice (reuses `reminders.speak`). |
 | `item_finder.py` | The Streamlit section G itself (background worker + layout). Also shown standalone by `streamlit run demo_items.py`. |
 
 **Speed on our laptop (CPU only):** about 5–8 frames per second on screen, ~0.3–0.7 s per model check. The first start takes 5–10 seconds while the model loads. We use the medium model because the nano model mistook a phone held up to the camera for a *laptop*.
+
+### Keys (experimental)
+
+"Keys" is not a COCO class, so we tested an **open-vocabulary** detector, **YOLO-World** (`yolov8s-worldv2.pt`, same Ultralytics library): it takes the class names as text and needs no training. Test tool (EXPERIMENTAL, not part of the app):
+
+```bash
+python tools/keys_test.py --show --seconds 20                  # prompts: keys, key, keychain
+python tools/keys_test.py --show --min-conf 0.03 --words "bunch of keys" "car key" "key ring"
+```
+
+**Result on our laptop webcam (Dec 2026): YOLO-World does not find keys.**
+
+| Test | Keys found |
+|---|---|
+| `yolov8s-worldv2`; prompts `keys`, `key`, `keychain`; min. confidence 0.15 | none |
+| Same, min. confidence 0.03 (even very weak guesses shown) | none |
+| Prompts `bunch of keys`, `car key`, `key ring`; min. confidence 0.03 | none |
+| Bigger `yolov8l-worldv2`, picture checked at 1280 px, min. confidence 0.05 | none |
+
+- Speed: about 134 ms per check (`s` model) and about 3 s per check (`l` model at 1280 px) on our CPU.
+- The tool itself works: on Ultralytics' sample photo the same code found `person` and `bus` with confidence 0.62–0.91.
+- The first run downloads the model into `models/` and Ultralytics installs its `clip` package (plus `ftfy`, `regex`) automatically.
+
+**So we trained our own keys detector (EXPERIMENTAL, not in the app yet).**
+
+```bash
+python tools/keys_capture.py                    # ~150 webcam photos with keys -> datasets/keys/images/
+python tools/keys_capture.py --negatives --count 30   # photos without keys
+# draw boxes on https://www.makesense.ai (label "keys"), export YOLO, unzip into datasets/keys/labels/
+python tools/keys_train.py --check              # check photos + boxes
+python tools/keys_train.py                      # fine-tune yolo11n -> models/keys_yolo11n.pt
+python tools/keys_test.py --model models/keys_yolo11n.pt --show
+```
+
+Photos and the model stay on the computer (`datasets/` and `*.pt` are gitignored: the photos show our room and us).
+
+First training run (Dec 2026): 49 labelled photos with keys + 37 without, YOLO11n, 60 epochs on the laptop CPU (~65 min).
+
+| Measured on | Result |
+|---|---|
+| 17 held-back photos (11 keys) | precision 0.91, recall 1.00, mAP50 0.99, mAP50-95 0.62 |
+| 101 photos with keys that were **not** labelled (never seen in training) | keys found in 68 (67 %), median confidence 0.71 |
+| Speed | ~63 ms per check on our CPU |
+
+Honest limits: the held-back photos are very similar to the training photos (one photo per second), so 0.99 is too optimistic; the 67 % on unseen photos is closer to reality (some of those photos have the keys hidden in a hand, so a few "misses" are correct). Only one set of keys, one room, one person. Misses are mostly keys held high against the wall or lying on a palm.
+
+Next steps: label the other 101 photos and train again; photos in other rooms and with other keys; then add the model to section G as an option that is off by default.
 
 ## Fall check (section H)
 
@@ -297,7 +344,7 @@ The same tests run automatically on GitHub (see `.github/workflows/tests.yml`).
 ### 6. Try the real camera → object → "where is my phone?" chain (optional)
 
 ```bash
-python tools/zone_setup.py            # click to find zone corners; copy them into config.yaml
+python tools/zone_setup.py            # click zone corners, n = name, w = save to config.local.yaml
 python tools/item_demo.py --show      # webcam for 20 s: boxes, zones, then the UC2 answer + fps
 python tools/item_demo.py --source clip.mp4
 ```
@@ -406,9 +453,24 @@ All texts and simulated data are at the top of `app.py`, so you can change the d
 
 The real chain (section G) is configured in **`config.yaml`** instead — no code changes needed:
 
-- **Room zones:** run `python tools/zone_setup.py`, click the corners of an area on the camera image, and copy the printed points into `zones`.
+- **Room zones:** run `python tools/zone_setup.py` and save your own zones to `config.local.yaml` (see *Zones on your own computer* below).
 - **Model and speed:** `objects.model` (e.g. `models/yolo11n.pt` is faster but less accurate) and `objects.every_n_frames`.
 - **How sure is "sure":** `objects.min_conf` (ignore weaker detections) and `items.sure_conf` (below this the answer says *"I'm not sure"*).
+
+### Zones on your own computer (Mac/Windows)
+
+Zones (sofa, table, floor, ...) are stored as **fractions of the camera picture** (0 = left/top edge, 1 = right/bottom edge), so they fit any webcam: 640x480, a 1280x720 MacBook camera or a 1920x1080 HD webcam. Every laptop looks at a different room, so each computer keeps its **own** zones in `config.local.yaml` (gitignored, not uploaded to GitHub). It is loaded on top of `config.yaml`, and its `zones` replace the shared placeholder zones.
+
+```bash
+python tools/zone_setup.py
+```
+
+1. Click the corners of an area on the camera picture (the points are printed as pixels and fractions).
+2. Press **`n`** and type the zone name in the terminal (e.g. `sofa`).
+3. Repeat for each area. Name furniture **before** `floor`: if zones overlap, the first one wins.
+4. Press **`w`** to save all zones to `config.local.yaml`, then **`q`** to quit.
+
+Old configs with pixel zones still work: values above 1 count as pixels of `zones_reference_size` (default `[640, 480]`).
 
 The fall check (section H) is configured in `config.yaml` too:
 
@@ -437,7 +499,7 @@ Streamlit reloads the app automatically when you save the file.
 | `pip install` fails with *"Could not install packages due to an OSError … Long Path support"* (Windows) | The project folder path is too long for PyTorch's files. Either move/clone the project to a short path (e.g. `C:\Users\<you>\Life-Aware`), delete `.venv` and install again — or enable long paths once (PowerShell as admin: `New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force`, then reboot). |
 | `streamlit.exe` is blocked ("Application Control policy") | Run `python -m streamlit run app.py` instead. |
 | Section H: always *"unclear"* | The camera only sees part of the body (e.g. sitting at a laptop). Move the camera a few metres away so it sees head to knees at least. |
-| Section H: lying on the floor never leads to a question | Check what the caption says under the picture: the zone must be `floor` (or no zone). The `zones` in `config.yaml` are placeholders — set them with `tools/zone_setup.py`. |
+| Section H: lying on the floor never leads to a question | Check what the caption says under the picture: the zone must be `floor` (or no zone). The `zones` in `config.yaml` are placeholders — set your own with `tools/zone_setup.py` (saved to `config.local.yaml`). |
 | Section H: *"Opening the camera …"* for ~30 s | Normal on some Windows laptops. If it takes longer than 40 s, another program or section holds the webcam. |
 | Section H: first start is slow | Normal: loading PyTorch and the pose model takes a few seconds, and the webcam can take up to ~30 s to open on Windows. Only one section can use the webcam: stop sections C and G and close other camera programs. |
 | Section G says the model could not be downloaded | The first start needs internet to fetch `yolo11m.pt`. Alternatively copy `yolo11m.pt` from a teammate into `models/`. |

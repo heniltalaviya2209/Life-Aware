@@ -65,11 +65,16 @@ activity:
   play_s: 600                # stop the music after this long
   leave_s: 30                # nobody seen this long while music plays -> stop it
 
-# Zones: polygons in PIXEL coordinates of the (unmirrored) camera image.
-# PLACEHOLDERS for a 640x480 image - set them up for our fixed camera with:
+# Zones: polygons as FRACTIONS of the (unmirrored) camera picture (0-1):
+# x 0 = left edge, 1 = right edge; y 0 = top, 1 = bottom. They work at any
+# camera resolution (640x480, 1280x720, 1920x1080, ...).
+# These are PLACEHOLDERS. Your own zones go into config.local.yaml (gitignored,
+# one per computer) via:
 #   python tools/zone_setup.py
 # If zones overlap, the first one listed wins.
 zones:
-  sofa:  [[20, 200], [300, 200], [300, 380], [20, 380]]
-  table: [[340, 220], [620, 220], [620, 360], [340, 360]]
-  floor: [[0, 380], [640, 380], [640, 480], [0, 480]]
+  sofa:  [[0.031, 0.417], [0.469, 0.417], [0.469, 0.792], [0.031, 0.792]]
+  table: [[0.531, 0.458], [0.969, 0.458], [0.969, 0.75], [0.531, 0.75]]
+  floor: [[0.0, 0.792], [1.0, 0.792], [1.0, 1.0], [0.0, 1.0]]
+# Only used for old PIXEL zones (any value above 1): the picture size they were made for.
+zones_reference_size: [640, 480]

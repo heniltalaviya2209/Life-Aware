@@ -56,7 +56,7 @@ class ItemWorker:
         self.config = config
         self.source = source
         self.memory = memory
-        self.zones = ZoneMap(config["zones"])
+        self.zones = ZoneMap.from_config(config)
         self.detector = ObjectDetector.from_config(config, zone_map=self.zones)
         self.lock = threading.Lock()
         self.latest_view = None  # RGB picture with zones and boxes, for the page

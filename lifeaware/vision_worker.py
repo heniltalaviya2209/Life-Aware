@@ -35,7 +35,7 @@ def run_vision(config: dict, source, out, stop) -> None:
         from lifeaware.zones import ZoneMap
 
         out.put(("status", "loading model"))
-        zones = ZoneMap(config["zones"])
+        zones = ZoneMap.from_config(config)
         detector = PoseDetector.from_config(config, zone_map=zones)
         detector.load()
 
